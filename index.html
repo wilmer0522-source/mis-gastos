@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0f5c4a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Mis Gastos">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<title>Mis Gastos</title>
+<style>
+:root{--bg:#f4f5f2;--card:#fff;--tx:#17211e;--mut:#66716d;--ac:#0f5c4a;--bad:#b3261e;--line:#e2e5e1}
+@media(prefers-color-scheme:dark){:root{--bg:#101513;--card:#1a211e;--tx:#e8eeeb;--mut:#98a5a0;--ac:#4cc2a2;--bad:#ff8a80;--line:#2b3431}}
+*{box-sizing:border-box}
+body{margin:0;font:16px/1.4 system-ui,sans-serif;background:var(--bg);color:var(--tx);padding:env(safe-area-inset-top) 0 calc(90px + env(safe-area-inset-bottom))}
+main{max-width:520px;margin:auto;padding:12px}
+header{display:flex;justify-content:space-between;align-items:center}
+h1{font-size:18px;margin:0}h1::first-letter{text-transform:uppercase}
+h2{font-size:14px;color:var(--mut);margin:20px 4px 8px}
+.card{background:var(--card);border-radius:14px;padding:14px;margin-top:10px}
+.big{font-size:34px;font-weight:700;font-variant-numeric:tabular-nums}
+.mut{color:var(--mut);font-size:13px}.bad{color:var(--bad)}
+.row{display:flex;justify-content:space-between;gap:10px;align-items:center}
+.item{padding:10px 0;border-bottom:1px solid var(--line)}.item:last-child{border:0}
+.bar{height:6px;background:var(--line);border-radius:3px;overflow:hidden;margin-top:6px}
+.bar i{display:block;height:100%;background:var(--ac)}.bar i.over{background:var(--bad)}
+button,input,select{font:inherit;color:inherit;border-radius:10px;border:1px solid var(--line);background:var(--card);padding:11px;min-height:44px}
+input,select{width:100%;margin-top:4px}
+label{display:block;margin-top:10px;font-size:13px;color:var(--mut)}
+label input,label select{color:var(--tx);font-size:16px}
+.pri{background:var(--ac);border-color:var(--ac);color:var(--card);font-weight:600}
+.link{border:0;background:none;color:var(--ac);padding:8px}
+#add{position:fixed;left:12px;right:12px;bottom:calc(14px + env(safe-area-inset-bottom));max-width:496px;margin:auto}
+dialog{border:0;border-radius:16px;background:var(--card);color:var(--tx);width:min(94vw,480px);padding:16px}
+dialog::backdrop{background:#0008}
+.cat{display:grid;grid-template-columns:1fr 130px 44px;gap:6px;margin-top:6px}.cat input{margin:0}
+.actions{display:flex;gap:8px;margin-top:14px}.actions button{flex:1}
+</style>
+</head>
+<body>
+<main>
+<header><button id="prev" aria-label="Mes anterior">‹</button><h1 id="month"></h1><button id="next" aria-label="Mes siguiente">›</button></header>
+<section class="card">
+  <div class="mut">Disponible real este mes</div>
+  <div class="big" id="left"></div>
+  <div class="mut" id="summary"></div>
+  <div class="mut" id="pending"></div>
+</section>
+<div class="row"><h2>Presupuesto por categoría</h2><button class="link" id="edit">Editar</button></div>
+<section class="card" id="cats"></section>
+<h2>Movimientos</h2>
+<section class="card" id="moves"></section>
+<h2>Respaldo</h2>
+<section class="card">
+  <div class="mut" id="backupInfo"></div>
+  <div class="actions"><button id="export">Exportar</button><button id="import">Importar</button></div>
+  <input type="file" id="file" accept=".json,application/json" hidden>
+</section>
+</main>
+<button class="pri" id="add">+ Anotar gasto</button>
+
+<dialog id="gdlg"><form method="dialog" id="gform">
+  <strong id="gtitle"></strong>
+  <label>Monto (Gs)<input id="amount" inputmode="numeric" autocomplete="off" required></label>
+  <label>Categoría<select id="cat"></select></label>
+  <label>Fecha<input id="date" type="date" required></label>
+  <label>Nota<input id="note" maxlength="60"></label>
+  <div class="actions"><button type="button" id="del">Borrar</button><button type="button" data-close>Cancelar</button><button class="pri">Guardar</button></div>
+</form></dialog>
+
+<dialog id="bdlg"><form method="dialog" id="bform">
+  <strong>Presupuesto del mes</strong>
+  <label>Ingreso neto (Gs)<input id="income" inputmode="numeric"></label>
+  <div id="rows"></div>
+  <button type="button" class="link" id="newcat">+ Categoría</button>
+  <div class="actions"><button type="button" data-close>Cancelar</button><button class="pri">Guardar</button></div>
+</form></dialog>
+
+<script>
+const KEY='misgastos.v1', $=id=>document.getElementById(id);
+const NAMES=['Alquiler','Seguros médicos','Servicios básicos','Supermercado','Automóvil','Internet','Guardería','Auto atraso','Pago de IRP','Mantenimiento de patio','Superfluos'];
+const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
+const gs=n=>(n<0?'-':'')+'Gs '+Math.abs(n).toLocaleString('es-PY');
+const num=s=>Number(String(s).replace(/\D/g,''))||0;
+const today=()=>{const d=new Date();return new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,10)};
+let db={months:{},moves:[],backup:null};
+try{const s=localStorage.getItem(KEY);if(s)db=JSON.parse(s)}catch(e){alert('No se pudieron leer los datos guardados.')}
+let month=today().slice(0,7), editing=null;
+
+function save(){try{localStorage.setItem(KEY,JSON.stringify(db))}catch(e){alert('No se pudo guardar. Revisá el espacio o el modo incógnito.')}}
+// Cada mes hereda el presupuesto del mes anterior más cercano
+function budget(m){
+  if(db.months[m])return db.months[m];
+  const k=Object.keys(db.months).sort(), src=k.filter(x=>x<m).pop()||k[0];
+  return src?structuredClone(db.months[src]):{income:0,cats:NAMES.map(n=>({id:uid(),name:n,limit:0}))};
+}
+function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e}
+function line(a,b,cls){const r=el('div','row');r.append(el('span','',a),el('strong',cls||'',b));return r}
+
+function render(){
+  const b=budget(month), mv=db.moves.filter(x=>x.date.startsWith(month));
+  const spent=mv.reduce((s,x)=>s+x.amount,0);
+  $('month').textContent=new Date(month+'-15T12:00').toLocaleDateString('es-PY',{month:'long',year:'numeric'});
+  $('left').textContent=gs(b.income-spent);$('left').className='big'+(b.income<spent?' bad':'');
+  $('summary').textContent=`Ingreso ${gs(b.income)} · Gastado ${gs(spent)}`;
+  let pend=0;const C=$('cats');C.replaceChildren();
+  const ids=new Set(b.cats.map(c=>c.id));
+  const orphan=mv.filter(x=>!ids.has(x.cat)).reduce((s,x)=>s+x.amount,0);
+  for(const c of b.cats){
+    const g=mv.filter(x=>x.cat===c.id).reduce((s,x)=>s+x.amount,0), rest=c.limit-g;
+    pend+=Math.max(rest,0);
+    const d=el('div','item');d.append(line(c.name,rest<0?'Excedido '+gs(-rest):'Queda '+gs(rest),rest<0?'bad':''));
+    d.append(el('div','mut',`${gs(g)} de ${gs(c.limit)}`));
+    const bar=el('div','bar'),i=el('i',rest<0?'over':'');i.style.width=Math.min(100,c.limit?g/c.limit*100:(g?100:0))+'%';bar.append(i);d.append(bar);C.append(d);
+  }
+  if(orphan)C.append(line('Sin categoría',gs(orphan),'bad'));
+  const free=b.income-spent-pend;
+  $('pending').textContent=`Falta pagar según presupuesto: ${gs(pend)} · Sobrante proyectado: ${gs(free)}`;
+  $('pending').className='mut'+(free<0?' bad':'');
+  const M=$('moves');M.replaceChildren();
+  if(!mv.length)M.append(el('div','mut','Sin gastos anotados.'));
+  for(const x of mv.sort((p,q)=>q.date.localeCompare(p.date))){
+    const c=b.cats.find(c=>c.id===x.cat), d=el('div','item');
+    d.append(line(c?c.name:'Sin categoría',gs(x.amount)),el('div','mut',x.date.split('-').reverse().join('/')+(x.note?' · '+x.note:'')));
+    d.onclick=()=>openMove(x);M.append(d);
+  }
+  $('backupInfo').textContent=db.backup?'Último respaldo: '+db.backup.split('-').reverse().join('/'):'Nunca hiciste respaldo. Si borrás los datos del navegador, perdés todo.';
+}
+
+function openMove(x){
+  editing=x||null;$('gtitle').textContent=x?'Editar gasto':'Nuevo gasto';$('del').hidden=!x;
+  const b=budget(x?x.date.slice(0,7):month);
+  $('cat').replaceChildren(...b.cats.map(c=>new Option(c.name,c.id)));
+  $('amount').value=x?x.amount.toLocaleString('es-PY'):'';
+  if(x)$('cat').value=x.cat;
+  $('date').value=x?x.date:(today().startsWith(month)?today():month+'-01');
+  $('note').value=x?x.note:'';$('gdlg').showModal();
+}
+$('add').onclick=()=>openMove();
+$('gform').onsubmit=e=>{
+  const amount=num($('amount').value);
+  if(!amount){e.preventDefault();alert('Ingresá un monto mayor a cero.');return}
+  const m=$('date').value.slice(0,7);db.months[m]=budget(m);
+  const data={amount,cat:$('cat').value,date:$('date').value,note:$('note').value.trim()};
+  editing?Object.assign(editing,data):db.moves.push({id:uid(),...data});
+  month=m;save();render();
+};
+$('del').onclick=()=>{if(confirm('¿Borrar este gasto?')){db.moves=db.moves.filter(x=>x!==editing);save();render();$('gdlg').close()}};
+
+function catRow(c){
+  const r=el('div','cat'),n=el('input'),l=el('input'),x=el('button','','✕');
+  r.dataset.id=c.id;n.value=c.name;n.placeholder='Nombre';l.value=c.limit?c.limit.toLocaleString('es-PY'):'';l.placeholder='Gs';l.inputMode='numeric';
+  x.type='button';x.onclick=()=>{if(db.moves.some(m=>m.cat===c.id&&m.date.startsWith(month)))alert('Tiene gastos este mes. Cambiá esos gastos de categoría primero.');else r.remove()};
+  r.append(n,l,x);$('rows').append(r);
+}
+$('edit').onclick=()=>{const b=budget(month);$('income').value=b.income?b.income.toLocaleString('es-PY'):'';$('rows').replaceChildren();b.cats.forEach(catRow);$('bdlg').showModal()};
+$('newcat').onclick=()=>catRow({id:uid(),name:'',limit:0});
+$('bform').onsubmit=()=>{
+  db.months[month]={income:num($('income').value),cats:[...$('rows').children].map(r=>{const[n,l]=r.querySelectorAll('input');return{id:r.dataset.id,name:n.value.trim(),limit:num(l.value)}}).filter(c=>c.name)};
+  save();render();
+};
+document.addEventListener('input',e=>{const t=e.target;if(t.inputMode==='numeric'||t.getAttribute('inputmode')==='numeric')t.value=num(t.value)?num(t.value).toLocaleString('es-PY'):''});
+document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>b.closest('dialog').close());
+const shift=n=>{const[y,m]=month.split('-').map(Number),d=new Date(Date.UTC(y,m-1+n,1));month=d.toISOString().slice(0,7);render()};
+$('prev').onclick=()=>shift(-1);$('next').onclick=()=>shift(1);
+
+$('export').onclick=async()=>{
+  const name=`respaldo-gastos-${today()}.json`, json=JSON.stringify({...db,backup:today()});
+  const file=new File([json],name,{type:'application/json'});
+  try{
+    // En iPhone abre la hoja de compartir: "Guardar en Archivos"
+    if(navigator.maxTouchPoints>0&&navigator.canShare?.({files:[file]}))await navigator.share({files:[file]});
+    else{const a=el('a');a.href=URL.createObjectURL(file);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
+    db.backup=today();save();render();
+  }catch(err){if(err.name!=='AbortError')alert('No se pudo exportar el respaldo.')}
+};
+$('import').onclick=()=>$('file').click();
+$('file').onchange=async e=>{
+  const f=e.target.files[0];if(!f)return;
+  try{
+    const d=JSON.parse(await f.text());
+    if(!d.months||!Array.isArray(d.moves))throw 0;
+    if(confirm('Esto reemplaza todos los datos actuales. ¿Continuar?')){db=d;save();render()}
+  }catch(err){alert('El archivo no es un respaldo válido.')}
+  e.target.value='';
+};
+render();
+navigator.storage?.persist?.();
+if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js');
+</script>
+</body>
+</html>
